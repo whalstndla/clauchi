@@ -14,18 +14,23 @@ public struct DialogueContext: Equatable, Sendable {
     public var ownerName: String        // 빈 문자열이면 성별 기반 기본 호칭 사용
     public var ownerGender: OwnerGender
     public var streakDays: Int          // 연속 사용일 — {streak} 치환·마일스톤 대사용
+    public var variantName: String      // 색 변종 이름 — {variant} 치환 (희귀 부화 대사용)
+    // 직전 대화 몇 줄("주인: …" / "펫: …") — 말걸기가 앞 대화를 이어받게 한다
+    public var recentExchanges: [String]
     public init(situation: DialogueSituation, petName: String,
                 stage: Stage, level: Int, satiety: Int, mood: Int = 50,
                 userPrompt: String? = nil,
                 species: Species = .rat, personality: Personality = .cheerful,
                 ownerName: String = "", ownerGender: OwnerGender = .unspecified,
-                streakDays: Int = 0) {
+                streakDays: Int = 0, variantName: String = "",
+                recentExchanges: [String] = []) {
         self.situation = situation; self.petName = petName
         self.stage = stage; self.level = level; self.satiety = satiety
         self.mood = mood; self.userPrompt = userPrompt
         self.species = species; self.personality = personality
         self.ownerName = ownerName; self.ownerGender = ownerGender
         self.streakDays = streakDays
+        self.variantName = variantName; self.recentExchanges = recentExchanges
     }
 
     // 호칭 — 이름이 있으면 이름, 없으면 성별 기반 기본 호칭
@@ -102,6 +107,7 @@ public struct TemplateDialogueProvider: DialogueProviding {
             .replacingOccurrences(of: "{level}", with: String(context.level))
             .replacingOccurrences(of: "{owner}", with: context.ownerHonorific)
             .replacingOccurrences(of: "{streak}", with: String(context.streakDays))
+            .replacingOccurrences(of: "{variant}", with: context.variantName)
     }
 
     // 작업 프롬프트의 키워드 → 맞춤 반응. 매칭 없으면 nil(→ 일반 풀)
@@ -230,6 +236,15 @@ public struct TemplateDialogueProvider: DialogueProviding {
         case .workMilestone:
             ["우리 진짜 많이 일했다! 대단해 🎉", "{owner}, 여기까지 함께라니 뿌듯해!",
              "엄청난 작업량이야! 자랑스러워 🎉"]
+        case .missionComplete:
+            ["미션 하나 클리어! 보상 냠냠 🎯", "해냈다! 미션 달성이야!",
+             "{owner}, 미션 성공! 경험치 받았어!"]
+        case .allMissionsComplete:
+            ["오늘 미션 전부 클리어! 보너스까지! 🎉", "{owner}, 오늘 할 일 다 했어! 완벽해!",
+             "미션 올클리어! 오늘은 우리가 최고야 🎯"]
+        case .rareHatched:
+            ["짜잔! 나는 {variant} {name}! 특별하지?", "어라, 내 색이 좀 다르지? {variant} 빛깔이래!",
+             "{owner}, 희귀한 {variant} 색으로 태어났어!"]
         }
     }
 }

@@ -28,6 +28,11 @@ public struct PixelGrid: Equatable, Sendable {
         self.width = width; self.height = height; self.pixels = pixels
     }
 
+    // 픽셀 단위 변환 — 크기는 그대로 (변종 재채색용)
+    public func mapPixels(_ transform: (UInt32) -> UInt32) -> PixelGrid {
+        PixelGrid(width: width, height: height, pixels: pixels.map(transform))
+    }
+
     // 정수배 확대 (니어리스트) — 알/아기 32×32 재활용용
     public func scaled(by factor: Int) -> PixelGrid {
         var scaledPixels: [UInt32] = []

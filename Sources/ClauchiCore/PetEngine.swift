@@ -9,6 +9,7 @@ public enum DialogueSituation: String, Equatable, Sendable, CaseIterable {
     case hungryWarning, criticalWarning, permissionWaiting, longWorkBreak
     case randomChatter, vacationReturn, petted, rerolled, promptReaction
     case manualFed, talked, streakMilestone, lateNightWork, weekendWork, workMilestone
+    case missionComplete, allMissionsComplete, rareHatched
 }
 
 public enum EngineOutput: Equatable, Sendable {
@@ -19,6 +20,7 @@ public enum EngineOutput: Equatable, Sendable {
     case petGraduated(CollectionRecord)
     case petDied(CollectionRecord)
     case petted                          // 쓰다듬기 성공 — UI 하트 이펙트용
+    case missionCompleted(MissionKind)   // 오늘의 미션 달성 — UI 축하 이펙트용
 }
 
 public enum DebugCommand: Sendable {
@@ -67,21 +69,32 @@ public final class PetEngine {
 
     // 새 알 — 아직 졸업 못한 종 중 랜덤. 죽은 종은 재도전 가능 (스펙 §5).
     // excluding: 리세마라 시 직전 종 제외 (후보가 그것뿐이면 허용)
+    // 전 종을 졸업시킨 뒤에는 졸업 횟수가 가장 적은 종부터 다시 돌며, 그때는 회차 변종(색놀이)이 된다.
+    // goldenChance: 회차와 무관하게 희귀 황금 변종이 될 확률 (0이면 랜덤을 소비하지 않는다)
     static func newEgg(collection: [CollectionRecord], pool: [Species],
                        now: Date, random: () -> Double,
-                       excluding: Species? = nil) -> PetState {
-        let graduatedSpecies = Set(collection.filter { $0.result == .graduated }.map(\.species))
-        var candidates = pool.filter { !graduatedSpecies.contains($0) }
+                       excluding: Species? = nil, goldenChance: Double = 0) -> PetState {
+        var graduatedCounts: [Species: Int] = [:]
+        for record in collection where record.result == .graduated {
+            graduatedCounts[record.species, default: 0] += 1
+        }
+        let fewestGraduations = pool.map { graduatedCounts[$0] ?? 0 }.min() ?? 0
+        var candidates = pool.filter { (graduatedCounts[$0] ?? 0) == fewestGraduations }
         if let excluding, candidates.count > 1 {
             candidates.removeAll { $0 == excluding }
         }
         if candidates.isEmpty { candidates = pool }
         let index = min(Int(random() * Double(candidates.count)), candidates.count - 1)
+        let species = candidates[index]
         // random 두 번째 소비 — 종 결정 후 성격 결정 (순서 변경 시 기존 테스트의 결정값이 바뀜)
-        return PetState(species: candidates[index], stage: .egg, level: 0, exp: 0,
+        let personality = Personality.random(random)
+        // random 세 번째 소비 — 황금 변종 추첨. 아니면 그 종의 졸업 횟수에 따른 회차 변종
+        var variant = PetVariant.forGeneration(graduatedCount: graduatedCounts[species] ?? 0)
+        if goldenChance > 0, random() >= 1 - goldenChance { variant = .golden }
+        return PetState(species: species, stage: .egg, level: 0, exp: 0,
                         satiety: 100, mood: 80, bornAt: now,
                         criticalAccumulatedSeconds: 0,
-                        personality: Personality.random(random))
+                        personality: personality, variant: variant)
     }
 
     // 이름 변경 — 트림 후 빈 문자열이면 기본 이름 복귀, 12자 초과는 앞 12자 (스펙 §2.2)
@@ -94,7 +107,8 @@ public final class PetEngine {
     public func reroll(now: Date) -> [EngineOutput] {
         guard state.pet.level < config.rerollLockLevel else { return [] }
         state.pet = Self.newEgg(collection: state.collection, pool: hatchPool,
-                                now: now, random: random, excluding: state.pet.species)
+                                now: now, random: random, excluding: state.pet.species,
+                                goldenChance: config.goldenVariantChance)
         hungryWarned = false
         return [.speak(.rerolled)]
     }
@@ -142,10 +156,89 @@ public final class PetEngine {
         }
     }
 
+    // 앱이 받은 시각 기준 진입점 — 너무 오래된 이벤트(앱이 꺼져 있던 동안 쌓인 기록)는
+    // 통계에만 반영하고 급식·성장·대사는 하지 않는다. 그동안 펫 시간도 멈춰 있었기 때문이다.
+    public func handle(_ event: ClaudeEvent, receivedAt now: Date) -> [EngineOutput] {
+        guard now.timeIntervalSince(event.ts) > config.backlogStaleSeconds else {
+            return handle(event)
+        }
+        switch event.event {
+        case .stop:
+            state.lifetimeStops += 1
+            recordDailyStop(at: event.ts)
+        case .sessionStart:
+            _ = updateStreak(now: event.ts)
+        case .toolUse, .notification, .userPrompt, .sessionEnd:
+            break
+        }
+        return []
+    }
+
+    // 일별 작업 기록에 1회 추가 (기록 그래프용)
+    private func recordDailyStop(at date: Date) {
+        state.dailyStops[DailyHistory.key(for: date, calendar: calendar), default: 0] += 1
+        state.dailyStops = DailyHistory.trimmed(state.dailyStops,
+                                                maxDays: config.dailyHistoryMaxDays)
+    }
+
+    // 오늘의 미션이 없거나 날짜가 바뀌었으면 새로 뽑는다
+    private func ensureMissions(now: Date) {
+        guard config.missionsPerDay > 0 else { return }
+        let today = calendar.startOfDay(for: now)
+        // 같은 날이거나, 시계가 과거로 간 경우(옛 이벤트)엔 그대로 둔다
+        if let missions = state.missions, missions.day >= today { return }
+        state.missions = DailyMissions.generate(
+            day: today, templates: config.missionTemplates, count: config.missionsPerDay,
+            forEgg: state.pet.stage == .egg, random: random)
+    }
+
+    // 미션 진행 +1 — 방금 달성했으면 보상(EXP·기분)을 주고 축하 출력을 낸다
+    private func advanceMission(_ kind: MissionKind, now: Date) -> [EngineOutput] {
+        ensureMissions(now: now)
+        guard var missions = state.missions,
+              let index = missions.items.firstIndex(where: { $0.kind == kind && !$0.isComplete })
+        else { return [] }
+        missions.items[index].progress += 1
+        var rewardExp = 0
+        var outputs: [EngineOutput] = []
+        if missions.items[index].isComplete {
+            state.lifetimeMissions += 1
+            rewardExp = missions.items[index].rewardExp
+            outputs.append(.missionCompleted(kind))
+            if missions.allComplete && !missions.bonusGranted {
+                missions.bonusGranted = true
+                rewardExp += config.allMissionsBonusExp
+                outputs.append(.speak(.allMissionsComplete))
+                logEvent("오늘의 미션 전부 달성 🎯", now: now)
+            } else {
+                outputs.append(.speak(.missionComplete))
+            }
+        }
+        state.missions = missions
+        guard rewardExp > 0 else { return outputs }
+        if state.pet.stage != .egg {
+            state.pet.mood = min(100, state.pet.mood + config.missionMoodReward)
+        }
+        outputs.append(contentsOf: applyExpGain(rewardExp, now: now))
+        return outputs
+    }
+
+    // 말걸기 기록 — 누적 횟수와 미션 진행 (알은 반응하지 않는다)
+    public func recordTalk(now: Date) -> [EngineOutput] {
+        guard state.pet.stage != .egg else { return [] }
+        state.lifetimeTalks += 1
+        return advanceMission(.talks, now: now)
+    }
+
     public func handle(_ event: ClaudeEvent) -> [EngineOutput] {
         var outputs: [EngineOutput] = []
         let now = event.ts
+        // 세션 종료는 상태 표시기 전용 — 펫에게는 활동이 아니다
+        if event.event == .sessionEnd { return [] }
+        ensureMissions(now: now)
         switch event.event {
+        case .sessionEnd:
+            break
         case .sessionStart:
             if updateStreak(now: now) {
                 outputs.append(.speak(.streakMilestone))
@@ -170,14 +263,17 @@ public final class PetEngine {
             workingUntil = now.addingTimeInterval(config.workingWindowSeconds)
             if state.continuousWorkStartedAt == nil { state.continuousWorkStartedAt = now }
             outputs.append(contentsOf: applyToolUseFeeding(now: now))
+            outputs.append(contentsOf: advanceMission(.toolUses, now: now))
         case .stop:
             state.lifetimeStops += 1
             updateTodayStops(now: now)
+            recordDailyStop(at: now)
             if config.workMilestones.contains(state.lifetimeStops) {
                 outputs.append(.speak(.workMilestone))
                 logEvent("누적 작업 \(state.lifetimeStops)회 달성 🎉", now: now)
             }
             outputs.append(contentsOf: applyFeeding(now: now))
+            outputs.append(contentsOf: advanceMission(.stops, now: now))
         case .notification:
             let cooldownOver = lastNotificationSpokeAt
                 .map { now.timeIntervalSince($0) >= config.notificationSpeakCooldownSeconds } ?? true
@@ -194,6 +290,7 @@ public final class PetEngine {
                     outputs.append(.reactToPrompt(prompt, now))
                     lastPromptReactionAt = now
                 }
+                outputs.append(contentsOf: advanceMission(.prompts, now: now))
             }
         }
         state.lastActivityAt = now
@@ -257,6 +354,7 @@ public final class PetEngine {
             recentMoodGains.append((at: now, amount: gain))
             if random() < 0.3 { outputs.append(.speak(.petted)) }
         }
+        outputs.append(contentsOf: advanceMission(.pets, now: now))
         return outputs
     }
 
@@ -270,7 +368,7 @@ public final class PetEngine {
         state.pet.satiety = min(100, state.pet.satiety + config.satietyPerManualFeed)
         state.pet.criticalAccumulatedSeconds = 0
         if state.pet.satiety > config.hungryThreshold { hungryWarned = false }
-        return [.speak(.manualFed)]
+        return [.speak(.manualFed)] + advanceMission(.manualFeed, now: now)
     }
 
     // 남은 쿨다운 초 (0이면 즉시 가능)
@@ -291,8 +389,14 @@ public final class PetEngine {
                 state.pet.exp = 0
                 state.pet.mood = min(100, state.pet.mood + config.moodPerStageChange)
                 outputs.append(.hatched(state.pet.species))
-                outputs.append(.speak(.hatched))
-                logEvent("부화 — \(state.pet.species.koreanName) 탄생 🐣", now: now)
+                // 변종은 부화 순간에 공개된다
+                if state.pet.variant == .normal {
+                    outputs.append(.speak(.hatched))
+                    logEvent("부화 — \(state.pet.species.koreanName) 탄생 🐣", now: now)
+                } else {
+                    outputs.append(.speak(.rareHatched))
+                    logEvent("부화 — \(state.pet.variant.koreanName) \(state.pet.species.koreanName) 탄생 \(state.pet.variant.badge)", now: now)
+                }
             }
         case .baby, .adult:
             while state.pet.exp >= config.expToNextLevel(from: state.pet.level) {
@@ -324,11 +428,13 @@ public final class PetEngine {
                                       daysLived: daysLived(now: now),
                                       finalLevel: state.pet.level, endedAt: now,
                                       customName: state.pet.customName,
-                                      personality: state.pet.personality)
+                                      personality: state.pet.personality,
+                                      variant: state.pet.variant)
         state.collection.append(record)
         logEvent("졸업 🎓 \(record.species.koreanName) Lv.\(record.finalLevel)", now: now)
         state.pet = Self.newEgg(collection: state.collection, pool: hatchPool,
-                                now: now, random: random)
+                                now: now, random: random,
+                                goldenChance: config.goldenVariantChance)
         hungryWarned = false
         return [.petGraduated(record), .speak(.graduated)]
     }
@@ -342,11 +448,13 @@ public final class PetEngine {
                                       daysLived: daysLived(now: now),
                                       finalLevel: state.pet.level, endedAt: now,
                                       customName: state.pet.customName,
-                                      personality: state.pet.personality)
+                                      personality: state.pet.personality,
+                                      variant: state.pet.variant)
         state.collection.append(record)
         logEvent("사망 🪦 \(record.species.koreanName) Lv.\(record.finalLevel)", now: now)
         state.pet = Self.newEgg(collection: state.collection, pool: hatchPool,
-                                now: now, random: random)
+                                now: now, random: random,
+                                goldenChance: config.goldenVariantChance)
         hungryWarned = false
         return [.petDied(record), .speak(.died)]
     }
@@ -359,6 +467,7 @@ public final class PetEngine {
         let delta = min(now.timeIntervalSince(last), config.tickDeltaCapSeconds)
         lastTickAt = now
         var outputs: [EngineOutput] = []
+        ensureMissions(now: now)
 
         // 연속 작업 추적 — 1시간 넘으면 휴식 권유 (스펙 §5)
         if let until = workingUntil {

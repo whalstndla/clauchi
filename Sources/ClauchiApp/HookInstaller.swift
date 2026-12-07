@@ -22,7 +22,7 @@ enum HookInstaller {
         let alert = NSAlert()
         alert.messageText = "Claude Code 연동 설정"
         alert.informativeText = """
-            펫이 Claude Code 활동을 느끼려면 ~/.claude/settings.json 에 훅 5개를 \
+            펫이 Claude Code 활동을 느끼려면 ~/.claude/settings.json 에 훅 6개를 \
             등록해야 합니다. 기존 설정은 건드리지 않으며, 설정 탭에서 언제든 제거할 수 있습니다.
             """
         alert.addButton(withTitle: "등록")

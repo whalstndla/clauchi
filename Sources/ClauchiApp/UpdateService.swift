@@ -50,7 +50,8 @@ final class UpdateService {
                 case .skip: phase = .idle
                 case .updateAvailable(let newVersion):
                     if let assetURL = release.zipAssetURL {
-                        download(from: assetURL, version: newVersion)
+                        download(from: assetURL, checksumURL: release.checksumAssetURL,
+                                 version: newVersion)
                     } else {
                         phase = .idle
                     }
@@ -61,12 +62,23 @@ final class UpdateService {
         }
     }
 
-    private func download(from assetURL: URL, version newVersion: String) {
+    // 릴리스에 체크섬 파일(.sha256)이 함께 있으면 반드시 대조한다 — 손상·변조된 파일을
+    // 격리 해제 후 실행하는 일을 막는다. 체크섬이 없는 옛 릴리스는 기존처럼 그대로 받는다.
+    // (같은 릴리스에 올린 체크섬이라 계정 탈취까지는 못 막는다 — 근본 대책은 서명·공증)
+    private func download(from assetURL: URL, checksumURL: URL?, version newVersion: String) {
         phase = .downloading
         let staging = stagingAppURL
         Task {
             do {
                 let (zipData, _) = try await URLSession.shared.data(from: assetURL)
+                if let checksumURL {
+                    let (checksumData, _) = try await URLSession.shared.data(from: checksumURL)
+                    let checksumText = String(decoding: checksumData, as: UTF8.self)
+                    guard ChecksumVerifier.matches(data: zipData, checksumFileText: checksumText) else {
+                        phase = .failed("무결성 확인 실패 — 받은 파일이 릴리스와 달라요")
+                        return
+                    }
+                }
                 let ok = await Task.detached(priority: .utility) { () -> Bool in
                     Self.extractAndStage(zipData: zipData, stagingApp: staging)
                 }.value
@@ -114,7 +126,11 @@ final class UpdateService {
 
     // --- 네트워크/추출 (nonisolated) ---
 
-    private struct LatestRelease: Sendable { let version: String; let zipAssetURL: URL? }
+    private struct LatestRelease: Sendable {
+        let version: String
+        let zipAssetURL: URL?
+        let checksumAssetURL: URL?
+    }
 
     // 공개 릴리스 API (인증 불필요, User-Agent 필수)
     nonisolated private static func fetchLatestRelease() async throws -> LatestRelease {
@@ -130,7 +146,8 @@ final class UpdateService {
         let tag = release.tagName
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
         let zip = release.assets.first { $0.name.hasSuffix(".zip") }?.browserDownloadURL
-        return LatestRelease(version: version, zipAssetURL: zip)
+        let checksum = release.assets.first { $0.name.hasSuffix(".zip.sha256") }?.browserDownloadURL
+        return LatestRelease(version: version, zipAssetURL: zip, checksumAssetURL: checksum)
     }
 
     private struct GitHubRelease: Decodable {

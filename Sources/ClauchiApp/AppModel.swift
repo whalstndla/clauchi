@@ -7,6 +7,13 @@ extension Notification.Name {
     static let clauchiPanelToggled = Notification.Name("clauchiPanelToggled")
 }
 
+// 패널에 남기는 최근 대화 한 줄
+struct ConversationLine: Identifiable, Equatable {
+    let id = UUID()
+    let isOwner: Bool
+    let text: String
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -24,7 +31,12 @@ final class AppModel {
     // PetEngine은 @Observable이 아니라서 설정 변경이 SwiftUI에 전파되지 않는다 —
     // 뷰가 읽을 관찰용 스냅샷을 둔다
     private(set) var settings: GameSettings = .default
-    private(set) var heartBurst = 0   // 쓰다듬기 하트 이펙트 트리거
+    private(set) var heartBurst = 0     // 쓰다듬기 하트 이펙트 트리거
+    private(set) var missionBurst = 0   // 미션 달성 별 이펙트 트리거
+    // Claude Code 세션 현황 — 알약 상태 표시와 '오늘' 탭이 읽는다 (저장하지 않는 런타임 상태)
+    private(set) var sessions: [SessionInfo] = []
+    private(set) var conversation: [ConversationLine] = []
+    var selectedTab = 0                 // 패널을 닫았다 열어도 보던 탭을 유지
     var isHovering = false {
         didSet { NotificationCenter.default.post(name: .clauchiHoverChanged, object: nil) }
     }
@@ -32,9 +44,18 @@ final class AppModel {
         didSet { NotificationCenter.default.post(name: .clauchiPanelToggled, object: nil) }
     }
 
+    private var sessionTracker = SessionTracker()
     private var timer: Timer?
     private var autosaveCounter = 0
     private(set) var startedFreshAfterCorruption = false   // 스펙 §10: 손상 복구 실패 알림용
+
+    static let conversationMaxLines = 12
+    static let conversationContextLines = 4   // AI에 넘기는 직전 대화 줄 수
+    static let waitingSoundFreshnessSeconds: TimeInterval = 30
+
+    var pillIndicator: PillIndicator {
+        PillIndicator.resolve(visualState: visualState, sessions: sessions)
+    }
 
     init() {
         let directory = FileManager.default.homeDirectoryForCurrentUser
@@ -50,15 +71,8 @@ final class AppModel {
 
         let logURL = directory.appendingPathComponent("events.jsonl")
         reader = EventLogReader(fileURL: logURL, offset: loadedState.eventLogOffset)
-        // 로그 비대 방지 — 전부 처리된 5MB 초과 로그는 비운다 (스펙 §9).
-        // 동시에 훅이 append 중이면 한 줄 정도 유실 가능 — 허용 범위
-        if reader.offset > 5_000_000,
-           let attributes = try? FileManager.default.attributesOfItem(atPath: logURL.path),
-           (attributes[.size] as? UInt64) == reader.offset {
-            try? Data().write(to: logURL)
-            reader.resetOffset()
-            engine.setEventLogOffset(0)
-        }
+        // 로그 비대 방지 — 전부 처리된 큰 로그는 비운다 (스펙 §9). 실행 중에도 30초마다 확인한다
+        if reader.compactIfFullyRead() { engine.setEventLogOffset(0) }
 
         dialogueProvider = TemplateDialogueProvider()
 
@@ -117,22 +131,41 @@ final class AppModel {
         let pet = engine.state.pet
         toastPresenter.enqueue(ToastPresenter.Toast(
             text: "새 버전 준비됐어! 재시작하면 적용돼 🔄",
-            expression: .happy, species: pet.species, stage: pet.stage))
+            expression: .happy, species: pet.species, stage: pet.stage,
+            variant: pet.visibleVariant))
     }
 
     private func tickNow() {
         let now = clock.now()
         var outputs: [EngineOutput] = []
-        for event in reader.readNewEvents() { outputs += engine.handle(event) }
+        let waitingBefore = sessionTracker.count(of: .waiting, now: now)
+        var freshWaitingArrived = false
+        for event in reader.readNewEvents() {
+            sessionTracker.handle(event)
+            if event.event == .notification,
+               now.timeIntervalSince(event.ts) <= Self.waitingSoundFreshnessSeconds {
+                freshWaitingArrived = true
+            }
+            // 오래된 이벤트(앱이 꺼져 있던 동안의 기록)는 엔진이 통계에만 반영한다
+            outputs += engine.handle(event, receivedAt: now)
+        }
         engine.setEventLogOffset(reader.offset)
         outputs += engine.tick(now: now)
         visualState = engine.visualState(now: now)
         if settings != engine.state.settings { settings = engine.state.settings }
+        let activeSessions = sessionTracker.active(now: now)
+        if sessions != activeSessions { sessions = activeSessions }
+        if freshWaitingArrived, settings.waitingSoundEnabled,
+           sessionTracker.count(of: .waiting, now: now) > waitingBefore {
+            NSSound(named: "Glass")?.play()
+        }
         frameIndex += 1
         process(outputs)
         autosaveCounter += 1
-        if autosaveCounter >= 60 {   // 0.5초 틱 × 60 = 30초마다 자동 저장
+        if autosaveCounter >= 60 {   // 0.5초 틱 × 60 = 30초마다 자동 저장 + 정리
             autosaveCounter = 0
+            sessionTracker.prune(now: now)
+            if reader.compactIfFullyRead() { engine.setEventLogOffset(0) }
             saveNow()
         }
     }
@@ -154,6 +187,8 @@ final class AppModel {
                 break   // 동반되는 speak 출력이 토스트를 담당
             case .petted:
                 heartBurst += 1   // 하트 이펙트 트리거
+            case .missionCompleted:
+                missionBurst += 1 // 별 이펙트 트리거
             case .reactToPrompt(let promptText, let at):
                 // 오프라인 백로그 리플레이 — 오래된 프롬프트엔 반응하지 않는다
                 if clock.now().timeIntervalSince(at) <= engine.config.promptReactionFreshnessSeconds {
@@ -180,54 +215,60 @@ final class AppModel {
         engine.manualFeedCooldownRemaining(now: clock.now())
     }
 
-    // 말걸기 — 펫과 대화. 채팅 내용을 userPrompt로 담아 AI가 맥락 있게 반응
+    // 말걸기 — 펫과 대화. 채팅 내용을 userPrompt로 담아 AI가 맥락 있게 반응.
+    // 직전 대화 몇 줄을 함께 넘겨 앞 내용을 이어받게 한다.
     func talkToPet(message: String) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, engine.state.pet.stage != .egg else { return }
         let pet = engine.state.pet
-        let context = DialogueContext(
-            situation: .talked, petName: pet.displayName,
-            stage: pet.stage, level: pet.level,
-            satiety: Int(pet.satiety), mood: Int(pet.mood),
-            userPrompt: trimmed,
-            species: pet.species, personality: pet.personality,
-            ownerName: engine.state.settings.ownerName,
-            ownerGender: engine.state.settings.ownerGender)
-        enqueueDialogueToast(context: context, expression: .happy,
-                             species: pet.species, stage: pet.stage)
+        let history = conversation.suffix(Self.conversationContextLines)
+            .map { ($0.isOwner ? "주인: " : "펫: ") + $0.text }
+        appendConversation(isOwner: true, text: trimmed)
+        process(engine.recordTalk(now: clock.now()))
+        var context = makeContext(situation: .talked, pet: pet)
+        context.userPrompt = trimmed
+        context.recentExchanges = history
+        enqueueDialogueToast(context: context, expression: .happy, pet: pet)
+        refreshUI()
     }
 
-    private func speakToast(situation: DialogueSituation) {
-        let pet = engine.state.pet
-        let context = DialogueContext(
+    private func appendConversation(isOwner: Bool, text: String) {
+        conversation.append(ConversationLine(isOwner: isOwner, text: text))
+        if conversation.count > Self.conversationMaxLines {
+            conversation.removeFirst(conversation.count - Self.conversationMaxLines)
+        }
+    }
+
+    // 현재 펫 기준 대사 컨텍스트 — 상황별 추가 값은 호출부가 덧붙인다
+    private func makeContext(situation: DialogueSituation, pet: PetState) -> DialogueContext {
+        DialogueContext(
             situation: situation, petName: pet.displayName,
             stage: pet.stage, level: pet.level, satiety: Int(pet.satiety),
             mood: Int(pet.mood),
             species: pet.species, personality: pet.personality,
             ownerName: engine.state.settings.ownerName,
             ownerGender: engine.state.settings.ownerGender,
-            streakDays: engine.state.streakDays)
+            streakDays: engine.state.streakDays,
+            variantName: pet.visibleVariant == .normal ? "" : pet.visibleVariant.koreanName)
+    }
+
+    private func speakToast(situation: DialogueSituation) {
+        let pet = engine.state.pet
         let expression: ClauchiCore.Expression = switch situation {
         case .criticalWarning: .critical
         case .hungryWarning, .longWorkBreak: .sad
         default: .happy
         }
-        enqueueDialogueToast(context: context, expression: expression,
-                             species: pet.species, stage: pet.stage)
+        enqueueDialogueToast(context: makeContext(situation: situation, pet: pet),
+                             expression: expression, pet: pet)
     }
 
     // 주인의 프롬프트에 펫이 한마디 (스펙 §3)
     private func promptReactionToast(promptText: String) {
         let pet = engine.state.pet
-        let context = DialogueContext(
-            situation: .promptReaction, petName: pet.displayName,
-            stage: pet.stage, level: pet.level, satiety: Int(pet.satiety),
-            mood: Int(pet.mood), userPrompt: promptText,
-            species: pet.species, personality: pet.personality,
-            ownerName: engine.state.settings.ownerName,
-            ownerGender: engine.state.settings.ownerGender)
-        enqueueDialogueToast(context: context, expression: .happy,
-                             species: pet.species, stage: pet.stage)
+        var context = makeContext(situation: .promptReaction, pet: pet)
+        context.userPrompt = promptText
+        enqueueDialogueToast(context: context, expression: .happy, pet: pet)
     }
 
     private func recordToast(record: CollectionRecord, situation: DialogueSituation,
@@ -240,13 +281,21 @@ final class AppModel {
             ownerName: engine.state.settings.ownerName,
             ownerGender: engine.state.settings.ownerGender)
         enqueueDialogueToast(context: context, expression: expression,
-                             species: record.species, stage: .adult)
+                             species: record.species, stage: .adult,
+                             variant: record.resolvedVariant)
     }
 
     private var lastDialogueText: String?   // 직전 토스트 대사 — 연속 중복 방지용
 
+    private func enqueueDialogueToast(context: DialogueContext,
+                                      expression: ClauchiCore.Expression, pet: PetState) {
+        enqueueDialogueToast(context: context, expression: expression,
+                             species: pet.species, stage: pet.stage,
+                             variant: pet.visibleVariant)
+    }
+
     private func enqueueDialogueToast(context: DialogueContext, expression: ClauchiCore.Expression,
-                                      species: Species, stage: Stage) {
+                                      species: Species, stage: Stage, variant: PetVariant) {
         let provider = dialogueProvider
         Task { @MainActor in
             var text = await provider.line(for: context)
@@ -256,11 +305,13 @@ final class AppModel {
                 if !retry.isEmpty { text = retry }
             }
             lastDialogueText = text
+            let isUserTalk = context.situation == .talked
+            if isUserTalk { appendConversation(isOwner: false, text: text) }
             // 말걸기 응답은 큐에 쌓아 모두 보여준다(여러 번 말걸어도 무시되지 않게)
             toastPresenter.enqueue(
                 ToastPresenter.Toast(text: text, expression: expression,
-                                     species: species, stage: stage),
-                isUserTalk: context.situation == .talked)
+                                     species: species, stage: stage, variant: variant),
+                isUserTalk: isUserTalk)
         }
     }
 

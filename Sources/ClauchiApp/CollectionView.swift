@@ -32,42 +32,20 @@ private struct CollectionGridView: View {
         let currentStage = model.engine.state.pet.stage
         let currentPersonality = model.engine.state.pet.personality
         let stats = CollectionStats(records: records)
-        let gameState = model.engine.state
 
         VStack(spacing: 8) {
-            // 칭호 — 누적 작업량 기반
-            Text("🏅 \(PlayerTitle.title(forLifetimeStops: gameState.lifetimeStops))")
-                .font(.system(size: 12, weight: .bold, design: .rounded))
-                .foregroundStyle(CuteTheme.cream)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .help("칭호 — 누적 작업량이 쌓일수록 올라가요 (새내기→코딩 마스터)")
-
-            // 통계 헤더 — 완성률 · 총 생존일수 · 총 사망
-            HStack(spacing: 12) {
-                statBadge("⭐", "\(stats.completedSpecies)/\(stats.totalSpecies)",
+            // 완성도 요약 — 글자 레이블을 붙여 한눈에 읽히게. 누적 기록은 '오늘' 탭에 있다
+            HStack(spacing: 6) {
+                statBadge("⭐ 졸업", "\(stats.completedSpecies)/\(stats.totalSpecies)종",
                           "도감 완성 — 졸업시킨 종 수 / 전체 12종")
-                statBadge("📅", "\(stats.totalDaysLived)일",
-                          "역대 펫들의 총 생존일수 합계")
+                statBadge("🎨 색", "\(stats.collectedVariants)/\(stats.totalVariants)",
+                          "색 변종 수집 — 같은 종을 다시 졸업시키면 새로운 색이 나와요")
                 statBadge("🪦", "\(stats.totalDeaths)",
-                          "굶어서 사망한 펫 수")
-            }
-            // 누적 업적 — 좁은 패널 폭에 맞춰 3 + 2 두 행으로 분리(가로 오버플로 방지)
-            HStack(spacing: 8) {
-                statBadge("🔥", "\(gameState.streakDays)일",
-                          "연속 사용일 — Claude를 며칠 연속 썼는지(하루 쉬면 초기화)")
-                statBadge("📆", "오늘 \(gameState.todayStops)",
-                          "오늘 한 작업(Stop) 수 — 자정에 초기화")
-                statBadge("⌨️", "\(gameState.lifetimeStops)",
-                          "누적 작업(Stop) 수 — 지금까지 전부")
-            }
-            HStack(spacing: 8) {
-                statBadge("🍚", "\(gameState.lifetimeManualFeeds)",
-                          "누적 수동 급식 횟수 (밥 주기 버튼)")
-                statBadge("🤚", "\(gameState.lifetimePets)",
-                          "누적 쓰다듬기 횟수")
+                          "굶어서 떠나보낸 펫 수")
             }
 
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4),
+                      spacing: 6) {
                 ForEach(Species.allCases, id: \.rawValue) { species in
                     let graduated = records.contains { $0.species == species && $0.result == .graduated }
                     let died = records.contains { $0.species == species && $0.result == .died }
@@ -85,14 +63,17 @@ private struct CollectionGridView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!isDiscovered)
+                    .accessibilityLabel(isDiscovered ? "\(species.koreanName) 기록 보기" : "아직 만나지 못한 종")
                 }
             }
         }
     }
 
     private func statBadge(_ icon: String, _ value: String, _ help: String) -> some View {
-        HStack(spacing: 3) {
-            Text(icon).font(.system(size: 11))
+        HStack(spacing: 4) {
+            Text(icon)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.75))
             Text(value)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .foregroundStyle(CuteTheme.cream)
@@ -107,8 +88,11 @@ private struct CollectionGridView: View {
     private func cell(species: Species, graduated: Bool, died: Bool,
                       isCurrent: Bool, personality: Personality?) -> some View {
         VStack(spacing: 4) {
+            // 지금 키우는 중인 칸은 그 펫의 실제 색(변종)으로 보여준다
             CollectionSprite(species: species, graduated: graduated,
-                             died: died, isCurrent: isCurrent)
+                             died: died, isCurrent: isCurrent,
+                             variant: isCurrent && !graduated
+                                ? model.engine.state.pet.visibleVariant : .normal)
             Text(badge(graduated: graduated, died: died, isCurrent: isCurrent,
                        name: species.koreanName))
                 .font(.system(size: 9, weight: .semibold, design: .rounded))
@@ -121,7 +105,7 @@ private struct CollectionGridView: View {
                     .lineLimit(1)
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 10).fill(CuteTheme.slot.opacity(0.6)))
@@ -129,7 +113,7 @@ private struct CollectionGridView: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(graduated ? CuteTheme.yellow.opacity(0.7) : .clear,
                               lineWidth: 1.5))
-        .opacity(graduated || died || isCurrent ? 1 : 0.4)
+        .opacity(graduated || died || isCurrent ? 1 : 0.55)
     }
 
     private func badge(graduated: Bool, died: Bool, isCurrent: Bool, name: String) -> String {
@@ -198,6 +182,8 @@ private struct CollectionDetailView: View {
             .frame(maxWidth: .infinity)
             .background(RoundedRectangle(cornerRadius: 12).fill(CuteTheme.slot.opacity(0.6)))
 
+            variantRow(summary: summary)
+
             // 기록 리스트 (현재 카드 + 생애 기록) — 스크롤은 패널 외부 ScrollView가 담당
             VStack(spacing: 6) {
                 if isCurrent {
@@ -214,6 +200,37 @@ private struct CollectionDetailView: View {
                 }
             }
         }
+    }
+
+    // 색 변종 수집 현황 — 졸업시킨 색은 그 색의 스프라이트로, 아직이면 어둡게
+    private func variantRow(summary: SpeciesSummary) -> some View {
+        HStack(spacing: 6) {
+            ForEach(PetVariant.allCases, id: \.rawValue) { variant in
+                let collected = summary.graduatedVariants.contains(variant)
+                VStack(spacing: 2) {
+                    if let grid = SpriteLibrary.spriteSet(for: species, stage: .adult).large[.happy] {
+                        Image(nsImage: SpriteImageFactory.image(
+                            for: grid, cacheKey: "L-\(species.rawValue)-adult-happy",
+                            variant: variant))
+                            .resizable()
+                            .interpolation(.none)
+                            .frame(width: 30, height: 30)
+                            .saturation(collected ? 1 : 0)
+                            .opacity(collected ? 1 : 0.3)
+                    }
+                    Text(variant.koreanName)
+                        .font(.system(size: 8, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(collected ? 0.9 : 0.5))
+                }
+                .frame(maxWidth: .infinity)
+                .help(collected ? "\(variant.koreanName) 색 졸업 완료" : "\(variant.koreanName) 색 — 아직 졸업시키지 못했어요")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(variant.koreanName) 색 \(collected ? "수집함" : "미수집")")
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 12).fill(CuteTheme.slot.opacity(0.6)))
     }
 
     // 현재 키우는 중인 개체 카드
@@ -251,14 +268,17 @@ private struct CollectionDetailView: View {
                     if let personality = record.personality {
                         Text("· \(personality.koreanName)")
                     }
+                    if record.resolvedVariant != .normal {
+                        Text("· \(record.resolvedVariant.badge)\(record.resolvedVariant.koreanName)")
+                    }
                 }
                 .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.5))
+                .foregroundStyle(.white.opacity(0.65))
             }
             Spacer()
             Text(Self.dateFormatter.string(from: record.endedAt))
                 .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.4))
+                .foregroundStyle(.white.opacity(0.6))
         }
         .padding(8)
         .frame(maxWidth: .infinity)
@@ -280,13 +300,14 @@ private struct CollectionSprite: View {
     let graduated: Bool
     let died: Bool
     let isCurrent: Bool
+    var variant: PetVariant = .normal
 
     var body: some View {
         if (graduated || isCurrent),
            SpriteLibrary.implementedSpecies.contains(species),
            let grid = SpriteLibrary.spriteSet(for: species, stage: .adult).large[.happy] {
             Image(nsImage: SpriteImageFactory.image(
-                for: grid, cacheKey: "L-\(species.rawValue)-adult-happy"))
+                for: grid, cacheKey: "L-\(species.rawValue)-adult-happy", variant: variant))
                 .resizable()
                 .interpolation(.none)
                 .frame(width: 40, height: 40)

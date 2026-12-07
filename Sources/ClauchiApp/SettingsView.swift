@@ -14,7 +14,9 @@ struct SettingsView: View {
     @State private var rerollArmed = false   // 리세마라 2단계 확인
     @State private var graduateArmed = false // 조기 졸업 2단계 확인
     @State private var showChangelog = false // 변경 로그 모달
-    @State private var openSection: SettingsCategory?   // 펼쳐진 섹션(없으면 전부 접힘)
+    // 펼쳐진 섹션 — 가장 자주 만지는 '생활 리듬'을 처음부터 펼쳐 둔다(빈 화면 방지)
+    @State private var openSection: SettingsCategory? = .rhythm
+    @State private var hookMessage: String?             // 훅 설치·제거 결과 안내
 
     var body: some View {
         // 엔진 상태는 관찰 불가 — 반드시 모델의 스냅샷을 읽어야 토글이 갱신된다
@@ -160,6 +162,13 @@ struct SettingsView: View {
             updated.randomChatterEnabled = enabled
             model.applySettings(updated)
         }
+
+        SettingSwitchRow(label: "🔔 Claude가 허락을 기다리면 알림음",
+                         isOn: settings.waitingSoundEnabled) { enabled in
+            var updated = model.settings
+            updated.waitingSoundEnabled = enabled
+            model.applySettings(updated)
+        }
     }
 
     // 시스템 — 로그인 자동 시작 / Claude Code 훅 / 업데이트
@@ -173,16 +182,20 @@ struct SettingsView: View {
             LaunchAtLogin.set(enabled)
         }
 
-        if isHookInstalled {
-            SettingChip(label: "Claude Code 훅 제거", isOn: false) {
-                try? HookInstaller.uninstall()
-                isHookInstalled = HookInstaller.isInstalled
+        HStack(spacing: 8) {
+            Text(isHookInstalled ? "✅ Claude Code 연결됨" : "⚠️ Claude Code 미연결")
+                .font(.caption)
+                .foregroundStyle(isHookInstalled ? CuteTheme.green : CuteTheme.yellow)
+            Spacer()
+            SettingChip(label: isHookInstalled ? "연결 해제" : "연결하기", isOn: false) {
+                changeHook(install: !isHookInstalled)
             }
-        } else {
-            SettingChip(label: "Claude Code 훅 설치", isOn: false) {
-                try? HookInstaller.install()
-                isHookInstalled = HookInstaller.isInstalled
-            }
+        }
+        if let hookMessage {
+            Text(hookMessage)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
         }
 
         if model.updateService.isEnabled {
@@ -197,6 +210,19 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    // 훅 설치·제거 — 실패를 삼키지 않고 결과를 화면에 알려준다
+    private func changeHook(install: Bool) {
+        do {
+            if install { try HookInstaller.install() } else { try HookInstaller.uninstall() }
+            hookMessage = install
+                ? "연결했어요. 새로 여는 Claude Code 세션부터 반응해요."
+                : "연결을 해제했어요. 펫은 더 이상 Claude 활동을 느끼지 못해요."
+        } catch {
+            hookMessage = "실패했어요: \(error.localizedDescription)"
+        }
+        isHookInstalled = HookInstaller.isInstalled
     }
 
     // 펫 관리 — 리세마라(Lv.rerollLockLevel 미만) / 조기 졸업(이상) (스펙 §5 + 2026-06-16)
@@ -255,11 +281,15 @@ struct SettingsView: View {
             .buttonStyle(.plain)
             Spacer()
             Button { NSApp.terminate(nil) } label: {
-                Text("종료")
+                Text("⏻ Clauchi 종료")
                     .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(.gray)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.22)))
             }
             .buttonStyle(.plain)
+            .help("앱을 끝냅니다 — 펫 시간도 함께 멈춰요")
         }
         .padding(.top, 2)
         .padding(.horizontal, 4)

@@ -10,6 +10,7 @@ public enum HookConfigMerger {
         ("Stop", "stop"),
         ("Notification", "notification"),
         ("UserPromptSubmit", "user-prompt"),
+        ("SessionEnd", "session-end"),
     ]
 
     public static func merged(settings: [String: Any], hookBinaryPath: String) -> [String: Any] {
