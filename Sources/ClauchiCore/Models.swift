@@ -34,12 +34,17 @@ public struct CollectionRecord: Codable, Equatable, Sendable {
     public var endedAt: Date
     public var customName: String?          // 생애 종료 시 보존되는 사용자 지정 이름
     public var personality: Personality?    // 생애 종료 시 보존되는 성격 (레거시는 nil)
+    public var variant: PetVariant?         // 색 변종 (레거시는 nil = 기본)
     public init(species: Species, result: LifeResult, daysLived: Int, finalLevel: Int,
-                endedAt: Date, customName: String? = nil, personality: Personality? = nil) {
+                endedAt: Date, customName: String? = nil, personality: Personality? = nil,
+                variant: PetVariant? = nil) {
         self.species = species; self.result = result
         self.daysLived = daysLived; self.finalLevel = finalLevel; self.endedAt = endedAt
         self.customName = customName; self.personality = personality
+        self.variant = variant
     }
+
+    public var resolvedVariant: PetVariant { variant ?? .normal }
 }
 
 public struct PetState: Codable, Equatable, Sendable {
@@ -53,16 +58,22 @@ public struct PetState: Codable, Equatable, Sendable {
     public var bornAt: Date
     public var criticalAccumulatedSeconds: TimeInterval
     public var personality: Personality
+    public var variant: PetVariant      // 색 변종 — 외형만 다르다 (알 단계에선 숨김)
 
     public var displayName: String {
         customName ?? species.koreanName
     }
 
+    // 화면에 보여줄 변종 — 알 단계에선 숨겨 부화 때 공개한다
+    public var visibleVariant: PetVariant { stage == .egg ? .normal : variant }
+
     public init(species: Species, stage: Stage, level: Int, exp: Int,
                 satiety: Double, mood: Double, bornAt: Date,
                 criticalAccumulatedSeconds: TimeInterval,
-                personality: Personality = .cheerful, customName: String? = nil) {
+                personality: Personality = .cheerful, customName: String? = nil,
+                variant: PetVariant = .normal) {
         self.species = species; self.stage = stage; self.customName = customName
+        self.variant = variant
         self.level = level; self.exp = exp
         self.satiety = satiety; self.mood = mood; self.bornAt = bornAt
         self.criticalAccumulatedSeconds = criticalAccumulatedSeconds
@@ -71,7 +82,7 @@ public struct PetState: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case species, stage, customName, level, exp, satiety, mood, bornAt
-        case criticalAccumulatedSeconds, personality
+        case criticalAccumulatedSeconds, personality, variant
     }
 
     // mood 가 없는 v1 세이브 마이그레이션 — 기본 80 (스펙 §9 버전 대비)
@@ -91,6 +102,7 @@ public struct PetState: Codable, Equatable, Sendable {
         // personality 없는 구버전 — bornAt 기반 결정적 복원 (스펙 §6.1)
         personality = try container.decodeIfPresent(Personality.self, forKey: .personality)
             ?? Personality.deterministic(from: bornAt)
+        variant = try container.decodeIfPresent(PetVariant.self, forKey: .variant) ?? .normal
     }
 }
 
@@ -121,24 +133,27 @@ public struct GameSettings: Codable, Equatable, Sendable {
     public var workHoursEnabled: Bool
     public var workStartHour: Int           // 출근 시각 (0–23, 로컬 시). 이 시각부터 펫 시간이 흐른다
     public var workEndHour: Int             // 퇴근 시각 (0–23). 이 시각부터 펫이 취침(감쇠 정지)
+    public var waitingSoundEnabled: Bool    // Claude가 허락을 기다리기 시작하면 알림음
     // init 기본값은 OFF — 인라인 생성/테스트의 기존 동작을 보존한다.
     // 신규 설치/구버전 세이브 마이그레이션은 `default`·`init(from:)`에서 ON으로 켠다.
     public init(restWeekdays: Set<Int>, vacationMode: Bool, dialogueAIEnabled: Bool,
                 launchAtLogin: Bool, ownerName: String = "",
                 ownerGender: OwnerGender = .unspecified, randomChatterEnabled: Bool = true,
-                workHoursEnabled: Bool = false, workStartHour: Int = 9, workEndHour: Int = 18) {
+                workHoursEnabled: Bool = false, workStartHour: Int = 9, workEndHour: Int = 18,
+                waitingSoundEnabled: Bool = false) {
         self.restWeekdays = restWeekdays; self.vacationMode = vacationMode
         self.dialogueAIEnabled = dialogueAIEnabled; self.launchAtLogin = launchAtLogin
         self.ownerName = ownerName; self.ownerGender = ownerGender
         self.randomChatterEnabled = randomChatterEnabled
         self.workHoursEnabled = workHoursEnabled
         self.workStartHour = workStartHour; self.workEndHour = workEndHour
+        self.waitingSoundEnabled = waitingSoundEnabled
     }
 
     enum CodingKeys: String, CodingKey {
         case restWeekdays, vacationMode, dialogueAIEnabled, launchAtLogin
         case ownerName, ownerGender, randomChatterEnabled
-        case workHoursEnabled, workStartHour, workEndHour
+        case workHoursEnabled, workStartHour, workEndHour, waitingSoundEnabled
     }
 
     // 구버전 세이브 마이그레이션 — 없는 필드는 기본값으로
@@ -158,6 +173,8 @@ public struct GameSettings: Codable, Equatable, Sendable {
             Bool.self, forKey: .workHoursEnabled) ?? true
         workStartHour = try container.decodeIfPresent(Int.self, forKey: .workStartHour) ?? 9
         workEndHour = try container.decodeIfPresent(Int.self, forKey: .workEndHour) ?? 18
+        waitingSoundEnabled = try container.decodeIfPresent(
+            Bool.self, forKey: .waitingSoundEnabled) ?? false
     }
 
     public static let `default` = GameSettings(
@@ -190,12 +207,18 @@ public struct GameState: Codable, Equatable, Sendable {
     public var todayStops: Int               // 오늘 작업(Stop) 횟수 — 날짜가 바뀌면 0으로 리셋
     public var todayStopsDay: Date?          // todayStops가 집계 중인 '날'(startOfDay)
     public var petLog: [PetLogEntry]         // 펫 생애 하이라이트 로그(최신이 뒤, 상한 적용)
+    public var dailyStops: [String: Int]     // 날짜("yyyy-MM-dd")별 작업(Stop) 수 — 기록 그래프용, 상한 적용
+    public var missions: DailyMissions?      // 오늘의 미션 (날짜가 바뀌면 새로 뽑는다)
+    public var lifetimeTalks: Int            // 누적 말걸기 횟수
+    public var lifetimeMissions: Int         // 누적 미션 달성 수
     public init(version: Int, pet: PetState, collection: [CollectionRecord],
                 settings: GameSettings, eventLogOffset: UInt64,
                 lastChatterAt: Date?, lastActivityAt: Date?, continuousWorkStartedAt: Date?,
                 streakDays: Int = 0, lastStreakDay: Date? = nil,
                 lifetimeStops: Int = 0, lifetimeManualFeeds: Int = 0, lifetimePets: Int = 0,
-                todayStops: Int = 0, todayStopsDay: Date? = nil, petLog: [PetLogEntry] = []) {
+                todayStops: Int = 0, todayStopsDay: Date? = nil, petLog: [PetLogEntry] = [],
+                dailyStops: [String: Int] = [:], missions: DailyMissions? = nil,
+                lifetimeTalks: Int = 0, lifetimeMissions: Int = 0) {
         self.version = version; self.pet = pet; self.collection = collection
         self.settings = settings; self.eventLogOffset = eventLogOffset
         self.lastChatterAt = lastChatterAt; self.lastActivityAt = lastActivityAt
@@ -205,6 +228,8 @@ public struct GameState: Codable, Equatable, Sendable {
         self.lifetimePets = lifetimePets
         self.todayStops = todayStops; self.todayStopsDay = todayStopsDay
         self.petLog = petLog
+        self.dailyStops = dailyStops; self.missions = missions
+        self.lifetimeTalks = lifetimeTalks; self.lifetimeMissions = lifetimeMissions
     }
 
     enum CodingKeys: String, CodingKey {
@@ -212,6 +237,7 @@ public struct GameState: Codable, Equatable, Sendable {
         case lastChatterAt, lastActivityAt, continuousWorkStartedAt
         case streakDays, lastStreakDay, lifetimeStops, lifetimeManualFeeds, lifetimePets
         case todayStops, todayStopsDay, petLog
+        case dailyStops, missions, lifetimeTalks, lifetimeMissions
     }
 
     // 신규 필드(streak/lifetime)가 없는 구버전 세이브 마이그레이션 — 기본 0 / nil
@@ -233,6 +259,10 @@ public struct GameState: Codable, Equatable, Sendable {
         todayStops = try container.decodeIfPresent(Int.self, forKey: .todayStops) ?? 0
         todayStopsDay = try container.decodeIfPresent(Date.self, forKey: .todayStopsDay)
         petLog = try container.decodeIfPresent([PetLogEntry].self, forKey: .petLog) ?? []
+        dailyStops = try container.decodeIfPresent([String: Int].self, forKey: .dailyStops) ?? [:]
+        missions = try container.decodeIfPresent(DailyMissions.self, forKey: .missions)
+        lifetimeTalks = try container.decodeIfPresent(Int.self, forKey: .lifetimeTalks) ?? 0
+        lifetimeMissions = try container.decodeIfPresent(Int.self, forKey: .lifetimeMissions) ?? 0
     }
 }
 

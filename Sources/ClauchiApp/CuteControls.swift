@@ -52,9 +52,10 @@ struct TinyBar: View {
     }
 }
 
-// 쓰다듬기 하트 이펙트 — trigger 값이 바뀔 때마다 하트가 떠오른다
+// 떠오르는 이모지 이펙트 — trigger 값이 바뀔 때마다 기호가 떠오른다 (쓰다듬기 💗 / 미션 달성 ⭐)
 struct HeartBurst: View {
     let trigger: Int
+    var symbol = "💗"
     @State private var particles: [Particle] = []
 
     struct Particle: Identifiable, Equatable {
@@ -66,7 +67,7 @@ struct HeartBurst: View {
     var body: some View {
         ZStack {
             ForEach(particles) { particle in
-                FloatingHeart(xOffset: particle.xOffset, delay: particle.delay)
+                FloatingHeart(symbol: symbol, xOffset: particle.xOffset, delay: particle.delay)
             }
         }
         .allowsHitTesting(false)
@@ -84,17 +85,82 @@ struct HeartBurst: View {
 }
 
 private struct FloatingHeart: View {
+    let symbol: String
     let xOffset: CGFloat
     let delay: Double
     @State private var floated = false
 
     var body: some View {
-        Text("💗")
+        Text(symbol)
             .font(.system(size: 15))
+            .accessibilityHidden(true)
             .offset(x: xOffset, y: floated ? -64 : -4)
             .opacity(floated ? 0 : 1)
             .onAppear {
                 withAnimation(.easeOut(duration: 1.1).delay(delay)) { floated = true }
             }
+    }
+}
+
+// 이모지 아이콘 버튼 — 글자는 작아도 누르는 영역은 넉넉하게(26×26), 설명·접근성 레이블 포함
+struct IconButton: View {
+    let symbol: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(symbol)
+                .font(.system(size: 12))
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(CuteTheme.slot))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+// 정보 칩 — 성격·컨디션·변종처럼 짧은 속성 표시
+struct InfoChip: View {
+    let text: String
+    var color: Color = CuteTheme.cream
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(CuteTheme.slot))
+    }
+}
+
+// 제목이 붙은 묶음 카드 — '오늘' 탭·도감의 구획
+struct SectionCard<Content: View>: View {
+    let title: String
+    var trailing: String?
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(CuteTheme.cream)
+                Spacer()
+                if let trailing {
+                    Text(trailing)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+            }
+            content()
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.13)))
     }
 }

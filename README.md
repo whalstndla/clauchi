@@ -21,6 +21,10 @@ Clauchi는 메뉴바 위 노치 공간에 작은 알약으로 떠 있다가, 당
 - **생애 주기** — 부화·레벨업·진화·졸업·굶주림 사망, 결과는 도감(Collection)에 영구 기록
 - **돌봄 요소** — 쓰다듬기로 기분 올리기, 주말 휴식·휴가 모드(펫 시간 정지)
 - **온디바이스 대사 + 폴백** — FoundationModels가 없거나 느리면 템플릿 대사로 자연 폴백
+- **세션 상태 표시** — 알약 표시등과 '오늘' 탭에서 Claude 세션이 작업 중인지, 허락을 기다리는지, 끝났는지 한눈에 확인
+- **오늘의 미션** — 매일 3개의 미션(작업·프롬프트·쓰다듬기 등)을 달성하면 EXP·기분 보상
+- **색 변종** — 졸업을 거듭하면 벚꽃·한밤·오로라 색이 차례로, 낮은 확률로 황금색이 태어남 (12종 × 5색 수집)
+- **작업 기록** — 최근 12주 작업량을 잔디 그래프로 표시
 
 ## 🛠 동작 원리
 
@@ -65,7 +69,13 @@ Scripts/test.sh
 Scripts/test.sh --filter PetEngineFeedingTests
 ```
 
-> 이 프로젝트는 Swift Testing을 사용합니다. Command Line Tools 전용 환경에서는 일반 `swift test`가 모듈을 찾지 못할 수 있어, 래퍼 스크립트(`Scripts/test.sh`)를 사용합니다.
+> 이 프로젝트는 Swift Testing을 사용합니다. Command Line Tools 전용 환경에서는 일반 `swift test`가 모듈을 찾지 못할 수 있어, 래퍼 스크립트(`Scripts/test.sh`)를 사용합니다. 래퍼는 Xcode가 선택된 환경이면 일반 `swift test`로 실행합니다.
+
+실제 펫 데이터(`~/.clauchi`)를 건드리지 않고 화면을 확인하려면 임시 홈으로 실행합니다.
+
+```bash
+CFFIXED_USER_HOME=/tmp/clauchi-home CLAUCHI_SKIP_HOOK_PROMPT=1 .build/debug/ClauchiApp
+```
 
 ## 🧩 아키텍처
 

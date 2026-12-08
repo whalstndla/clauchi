@@ -6,10 +6,14 @@ import ClauchiCore
 enum SpriteImageFactory {
     private static var cache: [String: NSImage] = [:]
 
-    static func image(for grid: PixelGrid, cacheKey: String) -> NSImage {
-        if let cached = cache[cacheKey] { return cached }
-        var bytes = Data(capacity: grid.pixels.count * 4)
-        for pixel in grid.pixels {
+    // variant가 기본이 아니면 변종 색으로 재채색한 이미지를 만든다 (캐시 키에 변종 포함)
+    static func image(for grid: PixelGrid, cacheKey: String,
+                      variant: PetVariant = .normal) -> NSImage {
+        let fullKey = variant == .normal ? cacheKey : "\(cacheKey)-\(variant.rawValue)"
+        if let cached = cache[fullKey] { return cached }
+        let source = grid.recolored(for: variant)
+        var bytes = Data(capacity: source.pixels.count * 4)
+        for pixel in source.pixels {
             bytes.append(UInt8((pixel >> 24) & 0xFF))   // R
             bytes.append(UInt8((pixel >> 16) & 0xFF))   // G
             bytes.append(UInt8((pixel >> 8) & 0xFF))    // B
@@ -17,15 +21,15 @@ enum SpriteImageFactory {
         }
         let provider = CGDataProvider(data: bytes as CFData)!
         let cgImage = CGImage(
-            width: grid.width, height: grid.height,
-            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: grid.width * 4,
+            width: source.width, height: source.height,
+            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: source.width * 4,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false,
             intent: .defaultIntent)!
         let image = NSImage(cgImage: cgImage,
-                            size: NSSize(width: grid.width, height: grid.height))
-        cache[cacheKey] = image
+                            size: NSSize(width: source.width, height: source.height))
+        cache[fullKey] = image
         return image
     }
 }

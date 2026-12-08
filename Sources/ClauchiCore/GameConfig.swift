@@ -56,6 +56,29 @@ public struct GameConfig: Codable, Equatable, Sendable {
     // 펫 일지 최대 보관 항목 수 — 초과 시 오래된 것부터 버린다
     public var petLogMaxEntries: Int = 50
 
+    // 일별 작업 기록 보관 일수 — 초과 시 오래된 날부터 버린다
+    public var dailyHistoryMaxDays: Int = 120
+
+    // 이보다 오래된 이벤트는 '밀린 기록'으로 본다 — 통계에만 반영하고 급식·대사는 하지 않는다.
+    // 앱이 꺼져 있던 동안 펫 시간도 멈춰 있었으므로, 몰아서 먹이면 한 번에 여러 번 졸업해 버린다.
+    public var backlogStaleSeconds: TimeInterval = 600
+
+    // 오늘의 미션
+    public var missionsPerDay: Int = 3
+    public var missionMoodReward: Double = 5          // 미션 1개 달성 시 기분
+    public var allMissionsBonusExp: Int = 20          // 하루치 전부 달성 보너스
+    public var missionTemplates: [MissionTemplate] = [
+        MissionTemplate(kind: .stops, targets: [5, 10, 20], baseRewardExp: 10),
+        MissionTemplate(kind: .toolUses, targets: [30, 60, 120], baseRewardExp: 10),
+        MissionTemplate(kind: .prompts, targets: [5, 10], baseRewardExp: 8),
+        MissionTemplate(kind: .pets, targets: [3, 5], baseRewardExp: 6),
+        MissionTemplate(kind: .talks, targets: [1, 3], baseRewardExp: 6),
+        MissionTemplate(kind: .manualFeed, targets: [1], baseRewardExp: 6),
+    ]
+
+    // 황금 변종 확률 — 새 알을 뽑을 때마다 이 확률로 희귀 색이 된다 (부화 때 공개)
+    public var goldenVariantChance: Double = 0.04
+
     public static let `default` = GameConfig()
     public init() {}
 

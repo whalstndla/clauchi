@@ -38,3 +38,13 @@ import Testing
 @Test func passesNormalKoreanLine() {
     #expect(AIDialogueValidator.cleanLine("냠냠 맛있어! 🍚") == "냠냠 맛있어! 🍚")
 }
+
+@Test func overLengthLineIsCutAtLastSentenceEnd() {
+    let raw = "오늘은 주인님, 피곤한 날이 아닌가? 주인님이 피곤한 날이라면, 저도 피곤할까? 어쩌면 주인님도"
+    #expect(AIDialogueValidator.cleanLine(raw, maxLength: 40) == "오늘은 주인님, 피곤한 날이 아닌가?")
+}
+
+@Test func runawayRepetitionFallsBack() {
+    #expect(AIDialogueValidator.cleanLine("주인님, 주인님, 주인님! 주인님! 주인님!") == nil)
+    #expect(AIDialogueValidator.cleanLine("냠냠 냠냠 맛있어!") == "냠냠 냠냠 맛있어!")
+}

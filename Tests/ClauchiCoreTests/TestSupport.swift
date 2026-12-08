@@ -29,10 +29,20 @@ enum TestSupport {
                   lastChatterAt: nil, lastActivityAt: nil, continuousWorkStartedAt: nil)
     }
 
+    // 기본 테스트 설정 — 오늘의 미션·황금 변종을 꺼서, 급식·성장 수치를 검증하는 기존
+    // 테스트가 미션 보상 EXP나 추가 랜덤 소비에 영향받지 않게 한다. 미션 테스트는 config를 넘긴다.
+    static var quietConfig: GameConfig {
+        var config = GameConfig()
+        config.missionsPerDay = 0
+        config.goldenVariantChance = 0
+        return config
+    }
+
     static func makeEngine(state: GameState? = nil,
                            hatchPool: [Species] = [.rat, .ox, .tiger, .rabbit],
+                           config: GameConfig = quietConfig,
                            random: @escaping () -> Double = { 0 }) -> PetEngine {
-        PetEngine(state: state ?? makeState(), hatchPool: hatchPool,
+        PetEngine(config: config, state: state ?? makeState(), hatchPool: hatchPool,
                   calendar: utcCalendar, random: random)
     }
 

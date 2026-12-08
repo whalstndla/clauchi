@@ -6,6 +6,8 @@ public struct CollectionStats: Equatable, Sendable {
     public let completedSpecies: Int    // 졸업(.graduated) 기록이 있는 '서로 다른 종' 수
     public let totalDaysLived: Int      // 모든 기록의 생존일수 합
     public let totalDeaths: Int         // 사망(.died) 기록 수
+    public let collectedVariants: Int   // 졸업시킨 서로 다른 (종, 색 변종) 조합 수
+    public let totalVariants: Int       // 전체 조합 수 (종 × 변종)
 
     public init(records: [CollectionRecord]) {
         totalSpecies = Species.allCases.count
@@ -14,6 +16,11 @@ public struct CollectionStats: Equatable, Sendable {
         completedSpecies = graduatedSpecies.count
         totalDaysLived = records.reduce(0) { $0 + $1.daysLived }
         totalDeaths = records.filter { $0.result == .died }.count
+        let graduatedCombinations = Set(
+            records.filter { $0.result == .graduated }
+                .map { "\($0.species.rawValue)-\($0.resolvedVariant.rawValue)" })
+        collectedVariants = graduatedCombinations.count
+        totalVariants = Species.allCases.count * PetVariant.allCases.count
     }
 }
 
@@ -25,6 +32,7 @@ public struct SpeciesSummary: Equatable, Sendable {
     public let diedCount: Int         // 사망 횟수
     public let bestLevel: Int         // 최고 finalLevel (기록 없으면 0)
     public let totalDaysLived: Int    // 그 종의 생존일수 합
+    public let graduatedVariants: Set<PetVariant>   // 그 종으로 졸업시킨 색 변종들
 
     public init(species: Species, records: [CollectionRecord]) {
         let mine = records.filter { $0.species == species }
@@ -34,5 +42,6 @@ public struct SpeciesSummary: Equatable, Sendable {
         diedCount = mine.filter { $0.result == .died }.count
         bestLevel = mine.map(\.finalLevel).max() ?? 0
         totalDaysLived = mine.reduce(0) { $0 + $1.daysLived }
+        graduatedVariants = Set(mine.filter { $0.result == .graduated }.map(\.resolvedVariant))
     }
 }

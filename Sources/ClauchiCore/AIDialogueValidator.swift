@@ -20,8 +20,30 @@ public enum AIDialogueValidator {
         let lowered = line.lowercased()
         if leakageMarkers.contains(where: { lowered.contains($0) }) { return nil }
         guard containsHangul(line) else { return nil }   // 한글이 없으면 지시 이탈로 간주
-        if line.count > maxLength { line = String(line.prefix(maxLength)) }
+        if hasRunawayRepetition(line) { return nil }     // "주인님, 주인님, 주인님…" 식 폭주
+        if line.count > maxLength { line = truncatedAtSentence(line, maxLength: maxLength) }
         return line
+    }
+
+    // 같은 낱말이 이 횟수 이상 나오면 모델이 반복 루프에 빠진 것으로 본다
+    static let repetitionLimit = 4
+
+    static func hasRunawayRepetition(_ line: String) -> Bool {
+        let words = line.split(whereSeparator: { $0 == " " })
+            .map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            .filter { $0.count >= 2 }
+        var counts: [String: Int] = [:]
+        for word in words { counts[word, default: 0] += 1 }
+        return counts.values.contains { $0 >= repetitionLimit }
+    }
+
+    // 너무 길면 상한 안에서 마지막으로 문장이 끝나는 곳까지만 남긴다 (말이 중간에 끊기지 않게).
+    // 문장 끝이 없으면 상한에서 자른다.
+    static func truncatedAtSentence(_ line: String, maxLength: Int) -> String {
+        let head = String(line.prefix(maxLength))
+        let sentenceEnds: Set<Character> = [".", "!", "?", "…", "~"]
+        guard let lastEnd = head.lastIndex(where: { sentenceEnds.contains($0) }) else { return head }
+        return String(head[...lastEnd])
     }
 
     // 완성형 음절 + 자모 + 호환 자모 범위에 속하는 스칼라가 하나라도 있으면 한글 포함

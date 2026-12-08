@@ -4,10 +4,11 @@ import Testing
 
 private let binaryPath = "/Users/me/.clauchi/bin/clauchi-hook"
 
-@Test func mergeIntoEmptySettingsAddsFiveEvents() {
+@Test func mergeIntoEmptySettingsAddsAllEvents() {
     let merged = HookConfigMerger.merged(settings: [:], hookBinaryPath: binaryPath)
     let hooks = merged["hooks"] as? [String: Any]
-    for event in ["SessionStart", "PostToolUse", "Stop", "Notification", "UserPromptSubmit"] {
+    for event in ["SessionStart", "PostToolUse", "Stop", "Notification", "UserPromptSubmit",
+                  "SessionEnd"] {
         #expect((hooks?[event] as? [[String: Any]])?.count == 1, "\(event)")
     }
     let promptEntry = (hooks?["UserPromptSubmit"] as? [[String: Any]])?.first
@@ -64,4 +65,16 @@ private let binaryPath = "/Users/me/.clauchi/bin/clauchi-hook"
     let merged = HookConfigMerger.merged(settings: [:], hookBinaryPath: binaryPath)
     let removed = HookConfigMerger.removed(settings: merged)
     #expect(removed["hooks"] == nil)
+}
+
+// 예전 버전(훅 5개)으로 설치된 설정에 새 훅(SessionEnd)만 덧붙고, 기존 항목은 중복되지 않는다
+@Test func mergingOlderInstallAddsOnlyMissingHook() {
+    var older = HookConfigMerger.merged(settings: [:], hookBinaryPath: binaryPath)
+    var hooks = older["hooks"] as! [String: Any]
+    hooks.removeValue(forKey: "SessionEnd")
+    older["hooks"] = hooks
+    let upgraded = HookConfigMerger.merged(settings: older, hookBinaryPath: binaryPath)
+    let upgradedHooks = upgraded["hooks"] as? [String: Any]
+    #expect((upgradedHooks?["SessionEnd"] as? [[String: Any]])?.count == 1)
+    #expect((upgradedHooks?["Stop"] as? [[String: Any]])?.count == 1)
 }

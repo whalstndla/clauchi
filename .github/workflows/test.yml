@@ -1,0 +1,20 @@
+name: test
+
+on:
+  push:
+    # 작업 브랜치도 푸시만으로 검증한다 (PR을 열기 전에 결과를 볼 수 있게)
+    branches: [main, 'feature/**', 'bugfix/**', 'hotfix/**', 'refactor/**', 'test/**']
+  pull_request:
+
+jobs:
+  test:
+    # macOS 26 SDK(FoundationModels)가 필요하다
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift 버전
+        run: swift --version
+      - name: 빌드
+        run: swift build
+      - name: 테스트
+        run: Scripts/test.sh

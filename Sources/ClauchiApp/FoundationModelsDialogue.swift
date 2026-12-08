@@ -33,7 +33,10 @@ struct FoundationModelsDialogueProvider: DialogueProviding {
             return try await withThrowingTaskGroup(of: String.self) { group in
                 group.addTask {
                     let session = LanguageModelSession(instructions: Self.instructions)
-                    let response = try await session.respond(to: Self.prompt(for: context))
+                    // 응답 길이 상한 — 모델이 같은 말을 되풀이하며 30초 넘게 폭주하던 것을 막는다(실측)
+                    let response = try await session.respond(
+                        to: Self.prompt(for: context),
+                        options: GenerationOptions(maximumResponseTokens: Self.maximumResponseTokens))
                     // 한글 무포함·모델 누수·과길이 출력은 nil → 폴백으로 넘김
                     guard let cleaned = AIDialogueValidator.cleanLine(response.content) else {
                         throw CancellationError()
@@ -74,6 +77,9 @@ struct FoundationModelsDialogueProvider: DialogueProviding {
         #endif
     }
 
+    // 한 문장(최대 40자)에 넉넉한 토큰 수. 넘치는 부분은 AIDialogueValidator가 문장 단위로 잘라낸다
+    static let maximumResponseTokens = 80
+
     static let instructions = """
         너는 맥북 노치에 사는 픽셀 다마고치 펫이다. 주인은 개발자다. \
         반말로, 한국어 한 문장(최대 40자)으로만 답한다. 이모지는 최대 1개. \
@@ -90,13 +96,18 @@ struct FoundationModelsDialogueProvider: DialogueProviding {
         // 스트릭 마일스톤 상황에선 연속 일수를 프롬프트에 넣어 AI가 숫자를 언급하게 한다
         let streakInfo = context.situation == .streakMilestone && context.streakDays > 0
             ? "연속 사용 \(context.streakDays)일째. " : ""
+        let variantInfo = context.variantName.isEmpty ? "" : "몸 색은 희귀한 \(context.variantName) 빛깔. "
+        // 직전 대화를 넣어 말걸기가 앞 내용을 이어받게 한다 (세션을 매번 새로 만들기 때문)
+        let history = context.recentExchanges.isEmpty ? ""
+            : "직전 대화: " + context.recentExchanges
+                .map { Self.sanitizeInput($0) }.joined(separator: " / ") + ". "
         let base = "너는 \(speech.aiHint) 말투의 \(context.petName)(Lv.\(context.level), " +
                    "포만감 \(context.satiety)/100, 기분 \(context.mood)/100). " +
                    "성격은 \(context.personality.aiHint) 말하고, 그 성격이 문장 구성에 분명히 드러나게. " +
-                   context.ownerAddressHint + streakInfo
+                   context.ownerAddressHint + streakInfo + variantInfo
         if let userPrompt = context.userPrompt {
             if context.situation == .talked {
-                return base + "주인이 너에게 건넨 말: \"\(Self.sanitizeInput(userPrompt))\". " +
+                return base + history + "주인이 너에게 건넨 말: \"\(Self.sanitizeInput(userPrompt))\". " +
                               "그 말의 내용에 구체적으로 반응하고, 자연스럽게 되묻거나 맞장구치며 " +
                               "대화를 이어가는 펫다운 한마디:"
             }
@@ -139,6 +150,9 @@ struct FoundationModelsDialogueProvider: DialogueProviding {
         case .lateNightWork: "주인이 한밤중(새벽)에 작업을 시작했다. 밤샘을 걱정하며 건강을 챙기라고"
         case .weekendWork: "주인이 주말에 작업을 시작했다. 주말에도 일하는 걸 보고 한마디(응원 또는 쉬라고)"
         case .workMilestone: "주인과 함께한 누적 작업이 큰 숫자에 도달했다. 그동안의 노고를 축하·자랑"
+        case .missionComplete: "오늘의 미션 하나를 달성해 보상을 받았다. 신나서 자랑"
+        case .allMissionsComplete: "오늘의 미션을 전부 달성했다. 주인과 함께 크게 기뻐한다"
+        case .rareHatched: "방금 알에서 태어났는데 몸 색이 남다른 희귀 변종이다. 자기 색을 자랑하며 첫인사"
         }
     }
 
